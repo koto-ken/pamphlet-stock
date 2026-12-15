@@ -1,0 +1,361 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="theme-color" content="#1f5fa8">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="在庫管理">
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
+<link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
+<title>パンフレット在庫管理</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;padding-left:env(safe-area-inset-left);padding-right:env(safe-area-inset-right);font-family:-apple-system,BlinkMacSystemFont,"Hiragino Sans","Noto Sans JP",sans-serif;background:#f4f6f8;color:#222;font-size:16px;padding-bottom:calc(72px + env(safe-area-inset-bottom))}
+header{background:#1f5fa8;color:#fff;padding:12px 16px;font-weight:bold;position:sticky;top:0;z-index:10}
+main{padding:12px;max-width:720px;margin:auto}
+nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:#fff;border-top:1px solid #ccc;z-index:10}
+nav{padding-bottom:env(safe-area-inset-bottom)}
+nav button{flex:1;padding:12px 2px;border:0;background:none;font-size:13px;color:#444}
+nav button.on{color:#1f5fa8;font-weight:bold;border-top:3px solid #1f5fa8}
+.card{background:#fff;border-radius:10px;padding:12px;margin-bottom:10px;box-shadow:0 1px 3px rgba(0,0,0,.08)}
+.item{display:flex;gap:10px;align-items:center;cursor:pointer}
+.thumb{width:64px;height:64px;object-fit:cover;border-radius:8px;background:#eee;flex-shrink:0}
+.thumbph{width:64px;height:64px;border-radius:8px;background:#e5e9ef;display:flex;align-items:center;justify-content:center;color:#888;font-size:11px;flex-shrink:0}
+.qty{font-size:28px;font-weight:bold;text-align:right;white-space:nowrap}
+.qty small{font-size:13px;font-weight:normal}
+.low{color:#c0392b}
+.warn{background:#fdecea;color:#c0392b;border-radius:6px;padding:2px 6px;font-size:12px}
+.muted{color:#777;font-size:13px}
+label{display:block;margin:10px 0 4px;font-size:14px;color:#444}
+input,select{width:100%;padding:10px;font-size:16px;border:1px solid #bbb;border-radius:8px;background:#fff}
+.row{display:flex;gap:8px}.row>*{flex:1}
+button.btn{display:block;padding:12px;border:0;border-radius:8px;background:#1f5fa8;color:#fff;font-size:16px;width:100%;margin-top:10px}
+button.sub{background:#e8eef7;color:#1f5fa8}
+button.danger{background:#c0392b}
+button.small{display:inline-block;width:auto;padding:8px 14px;margin:0;font-size:14px}
+.in{color:#1e8449;font-weight:bold}.out{color:#c0392b;font-weight:bold}
+.modal{position:fixed;inset:0;background:rgba(0,0,0,.5);display:flex;align-items:flex-end;justify-content:center;z-index:20}
+.sheet{background:#fff;width:100%;max-width:720px;max-height:92vh;overflow:auto;border-radius:14px 14px 0 0;padding:16px}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{border-bottom:1px solid #eee;padding:6px;text-align:left;vertical-align:top}
+.toolbar{display:flex;gap:8px;margin-bottom:10px;align-items:center}
+.toolbar input{flex:1}
+</style>
+</head>
+<body>
+<header>パンフレット在庫管理</header>
+<main><div id="app"></div></main>
+<nav>
+  <button data-v="stock">在庫一覧</button>
+  <button data-v="entry">入出庫</button>
+  <button data-v="count">棚卸し</button>
+  <button data-v="history">履歴・出力</button>
+</nav>
+<div id="modalRoot"></div>
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+<script>
+const KEY='pamphlet_stock_v1';
+let db=load();
+let view='stock', search='', editId=null, photoTmp=null;
+let histFilter={from:'',to:'',type:'all'};
+
+function load(){
+  try{const d=JSON.parse(localStorage.getItem(KEY)); if(d&&Array.isArray(d.items)&&Array.isArray(d.logs)) return d;}catch(e){}
+  return {items:[],logs:[]};
+}
+function persist(){
+  try{localStorage.setItem(KEY,JSON.stringify(db));}
+  catch(e){alert('保存に失敗しました。写真の枚数を減らすか、データをバックアップしてください。');}
+}
+function uid(){return Date.now().toString(36)+Math.random().toString(36).slice(2,7);}
+function pad(n){return String(n).padStart(2,'0');}
+function today(){const d=new Date();return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate());}
+function monthStart(){return today().slice(0,8)+'01';}
+function nowTime(){const d=new Date();return pad(d.getHours())+':'+pad(d.getMinutes());}
+function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function val(id){return document.getElementById(id).value;}
+
+function applyChange(it,type,delta,date,dest,note){
+  const before=it.qty, after=before+delta;
+  it.qty=after;
+  db.logs.unshift({id:uid(),date:date||today(),time:nowTime(),type,itemId:it.id,code:it.code||'',name:it.name,
+    category:it.category||'',unit:it.unit||'部',delta,before,after,dest:dest||'',note:note||''});
+  persist();
+}
+
+/* ---------- 画面 ---------- */
+function render(){
+  document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.v===view));
+  const html = view==='stock'?viewStock():view==='entry'?viewEntry():view==='count'?viewCount():viewHistory();
+  document.getElementById('app').innerHTML='<div style="height:0"></div>'+html;
+}
+
+function viewStock(){
+  const low=db.items.filter(i=>i.qty<i.minQty).length;
+  return `<div class="card"><div class="row" style="text-align:center">
+    <div><div class="muted">品目数</div><div style="font-size:24px;font-weight:bold">${db.items.length}</div></div>
+    <div><div class="muted">在庫不足</div><div style="font-size:24px;font-weight:bold" class="${low?'low':''}">${low}</div></div>
+  </div></div>
+  <div class="toolbar"><input data-s placeholder="品目名・コード・分類で検索" value="${esc(search)}"><button class="btn small" data-a="add">＋ 品目追加</button></div>
+  <div id="list">${listHTML()}</div>`;
+}
+function listHTML(){
+  const q=search.trim().toLowerCase();
+  const items=db.items.filter(i=>!q||[i.name,i.code,i.category,i.location].join(' ').toLowerCase().includes(q));
+  if(!db.items.length) return `<div class="card muted">品目がありません。「＋ 品目追加」から登録してください。</div>`;
+  if(!items.length) return `<div class="card muted">該当する品目がありません。</div>`;
+  return items.map(i=>{
+    const isLow=i.qty<i.minQty;
+    const img=i.photo?`<img class="thumb" src="${i.photo}" alt="">`:`<div class="thumbph">写真なし</div>`;
+    return `<div class="card item" data-a="edit" data-id="${i.id}">${img}
+      <div style="flex:1;min-width:0"><div style="font-weight:bold">${esc(i.name)}</div>
+      <div class="muted">${esc(i.code||'-')} ／ ${esc(i.category||'-')}</div>
+      <div class="muted">保管: ${esc(i.location||'-')} ${isLow?'<span class="warn">在庫不足</span>':''}</div></div>
+      <div class="qty ${isLow?'low':''}">${i.qty}<small> ${esc(i.unit||'部')}</small></div></div>`;
+  }).join('');
+}
+
+function viewEntry(){
+  if(!db.items.length) return `<div class="card muted">先に「在庫一覧」から品目を登録してください。</div>`;
+  const opts=db.items.map(i=>`<option value="${i.id}">${esc(i.name)}（現在 ${i.qty}${esc(i.unit||'部')}）</option>`).join('');
+  return `<div class="card"><h3 style="margin-top:0">入出庫の登録</h3>
+    <label>品目</label><select id="eItem">${opts}</select>
+    <div class="row"><div><label>区分</label><select id="eType"><option value="入庫">入庫</option><option value="出庫">出庫</option></select></div>
+    <div><label>数量</label><input id="eQty" type="number" min="1" inputmode="numeric" value="1"></div></div>
+    <label>日付</label><input id="eDate" type="date" value="${today()}">
+    <label>入庫元 ／ 出庫先</label><input id="eDest" placeholder="例：印刷会社、営業部、○○展示会">
+    <label>備考</label><input id="eNote" placeholder="任意">
+    <button class="btn" data-a="submitEntry">登録する</button></div>`;
+}
+function submitEntry(){
+  const it=db.items.find(x=>x.id===val('eItem'));
+  const type=val('eType'), qty=parseInt(val('eQty'),10), date=val('eDate')||today();
+  if(!it) return alert('品目を選んでください');
+  if(!(qty>0)) return alert('数量は1以上の整数で入力してください');
+  const delta=type==='入庫'?qty:-qty;
+  if(it.qty+delta<0) return alert(`在庫が足りません（現在 ${it.qty}${it.unit||'部'}）`);
+  applyChange(it,type,delta,date,val('eDest').trim(),val('eNote').trim());
+  alert('登録しました');
+  render();
+}
+
+function viewCount(){
+  if(!db.items.length) return `<div class="card muted">品目がありません。</div>`;
+  const rows=db.items.map(i=>`<tr><td>${esc(i.name)}<div class="muted">${esc(i.code||'')}</div></td>
+    <td style="text-align:right">${i.qty}</td>
+    <td><input type="number" min="0" inputmode="numeric" data-count="${i.id}" value="${i.qty}" style="width:90px"></td></tr>`).join('');
+  return `<div class="card"><h3 style="margin-top:0">棚卸し（在庫確認）</h3>
+    <p class="muted">実際に数えた数を入力して「棚卸結果を反映」を押すと、差がある品目だけ数量を修正し、履歴に「棚卸修正」として記録します。</p>
+    <table><tr><th>品目</th><th style="text-align:right">帳簿</th><th>実数</th></tr>${rows}</table>
+    <button class="btn" data-a="applyCount">棚卸結果を反映</button></div>`;
+}
+function applyCount(){
+  let n=0;
+  document.querySelectorAll('[data-count]').forEach(inp=>{
+    const it=db.items.find(x=>x.id===inp.dataset.count);
+    const actual=parseInt(inp.value,10);
+    if(!it||isNaN(actual)||actual<0) return;
+    const diff=actual-it.qty;
+    if(diff!==0){applyChange(it,'棚卸修正',diff,today(),'','棚卸し実数 '+actual+' に修正');n++;}
+  });
+  alert(n?n+'品目を修正しました':'修正はありませんでした');
+  render();
+}
+
+function filteredLogs(){
+  const f=histFilter.from||monthStart(), t=histFilter.to||today();
+  return db.logs.filter(l=>l.date>=f&&l.date<=t&&(histFilter.type==='all'||l.type===histFilter.type));
+}
+function viewHistory(){
+  const logs=filteredLogs();
+  const types=['all','入庫','出庫','棚卸修正','初期登録'];
+  const opts=types.map(t=>`<option value="${t}" ${histFilter.type===t?'selected':''}>${t==='all'?'すべて':t}</option>`).join('');
+  const rows=logs.slice(0,300).map(l=>`<tr><td>${esc(l.date)}<br><span class="muted">${esc(l.time||'')}</span></td>
+    <td class="${l.delta>0?'in':'out'}">${esc(l.type)}</td>
+    <td>${esc(l.name)}<div class="muted">${esc(l.dest||'')} ${esc(l.note||'')}</div></td>
+    <td style="text-align:right">${l.delta>0?'+':''}${l.delta}</td>
+    <td style="text-align:right">${l.before}→${l.after}</td></tr>`).join('');
+  return `<div class="card">
+    <div class="row"><div><label>開始日</label><input type="date" data-f="from" value="${histFilter.from||monthStart()}"></div>
+    <div><label>終了日</label><input type="date" data-f="to" value="${histFilter.to||today()}"></div></div>
+    <label>区分</label><select data-f="type">${opts}</select></div>
+  <div class="card"><div class="muted">該当 ${logs.length} 件${logs.length>300?'（表示は先頭300件）':''}</div>
+    <div style="overflow-x:auto"><table><tr><th>日時</th><th>区分</th><th>品目</th><th style="text-align:right">増減</th><th style="text-align:right">数量</th></tr>
+    ${rows||'<tr><td colspan="5" class="muted">履歴はありません</td></tr>'}</table></div></div>
+  <div class="card"><h3 style="margin-top:0">出力・バックアップ</h3>
+    <button class="btn" data-a="csv">入出庫帳票をCSVで出力</button>
+    <button class="btn" data-a="xlsx">Excelで出力（帳票＋在庫一覧）</button>
+    <button class="btn sub" data-a="backup">データをバックアップ保存</button>
+    <button class="btn sub" data-a="restore">バックアップから復元</button>
+    <input type="file" id="restoreFile" accept="application/json" style="display:none">
+    <p class="muted">※データはこの端末のブラウザ内に保存されます。機種変更やブラウザのデータ消去に備えて定期的にバックアップしてください。Excel出力はインターネット接続が必要です。</p></div>`;
+}
+
+/* ---------- 品目の登録・編集 ---------- */
+function openItemModal(id){
+  editId=id||null;
+  const it=id?db.items.find(x=>x.id===id):null;
+  photoTmp=it?(it.photo||null):null;
+  const v=it||{};
+  document.getElementById('modalRoot').innerHTML=`<div class="modal"><div class="sheet">
+    <h3 style="margin-top:0">${it?'品目の編集':'品目の登録'}</h3>
+    <label>品目名（必須）</label><input id="fName" value="${esc(v.name||'')}" placeholder="例：会社案内2026">
+    <label>品目コード</label><input id="fCode" value="${esc(v.code||'')}">
+    <label>分類</label><input id="fCat" value="${esc(v.category||'')}" placeholder="例：会社案内、製品カタログ">
+    <label>保管場所</label><input id="fLoc" value="${esc(v.location||'')}">
+    <div class="row"><div><label>単位</label><input id="fUnit" value="${esc(v.unit||'部')}"></div>
+    <div><label>最低在庫（下回ると警告）</label><input id="fMin" type="number" min="0" inputmode="numeric" value="${v.minQty??0}"></div></div>
+    ${it?`<p class="muted">現在数量：${it.qty}${esc(it.unit||'部')}（数量の変更は「入出庫」「棚卸し」で行います）</p>`
+        :`<label>初期在庫数</label><input id="fInit" type="number" min="0" inputmode="numeric" value="0">`}
+    <label>写真（任意）</label>
+    <img id="photoPrev" src="${photoTmp||''}" alt="" style="max-width:100%;max-height:200px;border-radius:8px;margin-bottom:6px;display:${photoTmp?'block':'none'}">
+    <input id="photoIn" type="file" accept="image/*">
+    <button class="btn" data-a="saveItem">保存</button>
+    ${it?'<button class="btn danger" data-a="delItem">この品目を削除</button>':''}
+    <button class="btn sub" data-a="closeModal">閉じる</button>
+  </div></div>`;
+}
+function closeModal(){document.getElementById('modalRoot').innerHTML='';editId=null;photoTmp=null;}
+function saveItem(){
+  const name=val('fName').trim();
+  if(!name) return alert('品目名を入力してください');
+  const data={name,code:val('fCode').trim(),category:val('fCat').trim(),location:val('fLoc').trim(),
+    unit:val('fUnit').trim()||'部',minQty:Math.max(0,parseInt(val('fMin'),10)||0),photo:photoTmp};
+  if(editId){
+    const it=db.items.find(x=>x.id===editId);
+    if(it) Object.assign(it,data);
+    persist();
+  }else{
+    const init=Math.max(0,parseInt(val('fInit'),10)||0);
+    const it=Object.assign({id:uid(),qty:0},data);
+    db.items.push(it);
+    if(init>0) applyChange(it,'初期登録',init,today(),'','初期在庫');
+    else persist();
+  }
+  closeModal();
+  render();
+}
+function delItem(){
+  if(!editId) return;
+  if(!confirm('この品目を削除しますか？（入出庫の履歴は残ります）')) return;
+  db.items=db.items.filter(x=>x.id!==editId);
+  persist();
+  closeModal();
+  render();
+}
+
+/* ---------- 写真（小さく圧縮して保存） ---------- */
+function compress(file,cb){
+  const r=new FileReader();
+  r.onload=()=>{
+    const img=new Image();
+    img.onload=()=>{
+      const s=Math.min(1,480/Math.max(img.width,img.height));
+      const c=document.createElement('canvas');
+      c.width=Math.round(img.width*s); c.height=Math.round(img.height*s);
+      c.getContext('2d').drawImage(img,0,0,c.width,c.height);
+      cb(c.toDataURL('image/jpeg',0.75));
+    };
+    img.src=r.result;
+  };
+  r.readAsDataURL(file);
+}
+
+/* ---------- 出力 ---------- */
+function ledgerRows(logs){
+  return [['日付','時刻','区分','品目コード','品目名','分類','単位','増減','変更前','変更後','入出庫先','備考'],
+    ...logs.map(l=>[l.date,l.time||'',l.type,l.code,l.name,l.category,l.unit,l.delta,l.before,l.after,l.dest,l.note])];
+}
+function stockRows(){
+  return [['品目コード','品目名','分類','保管場所','単位','現在数量','最低在庫','状態'],
+    ...db.items.map(i=>[i.code||'',i.name,i.category||'',i.location||'',i.unit||'部',i.qty,i.minQty,i.qty<i.minQty?'在庫不足':'OK'])];
+}
+function toCSV(rows){
+  return '\uFEFF'+rows.map(r=>r.map(c=>{c=String(c??'');return /[",\r\n]/.test(c)?'"'+c.replace(/"/g,'""')+'"':c;}).join(',')).join('\r\n');
+}
+function download(blob,name){
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(blob); a.download=name;
+  document.body.appendChild(a); a.click();
+  setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},1000);
+}
+function exportCSV(){
+  const rows=ledgerRows(filteredLogs());
+  download(new Blob([toCSV(rows)],{type:'text/csv;charset=utf-8'}),'入出庫帳票_'+today()+'.csv');
+}
+function exportXlsx(){
+  if(typeof XLSX==='undefined') return alert('Excel機能を読み込めませんでした。インターネット接続を確認するか、CSV出力をご利用ください。');
+  const wb=XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(ledgerRows(filteredLogs())),'入出庫帳票');
+  XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(stockRows()),'在庫一覧');
+  XLSX.writeFile(wb,'パンフレット在庫_'+today()+'.xlsx');
+}
+function backup(){
+  download(new Blob([JSON.stringify(db)],{type:'application/json'}),'在庫バックアップ_'+today()+'.json');
+}
+function restore(file){
+  const r=new FileReader();
+  r.onload=()=>{
+    let d=null;
+    try{d=JSON.parse(r.result); if(!Array.isArray(d.items)||!Array.isArray(d.logs)) throw new Error();}
+    catch(e){return alert('バックアップファイルが正しくありません');}
+    if(!confirm('現在のデータを上書きして復元しますか？')) return;
+    db=d; persist(); alert('復元しました'); render();
+  };
+  r.readAsText(file);
+}
+
+/* ---------- イベント ---------- */
+document.addEventListener('click',e=>{
+  const b=e.target.closest('[data-a],[data-v]');
+  if(!b) return;
+  if(b.dataset.v){view=b.dataset.v; render(); window.scrollTo(0,0); return;}
+  switch(b.dataset.a){
+    case 'add': openItemModal(null); break;
+    case 'edit': openItemModal(b.dataset.id); break;
+    case 'saveItem': saveItem(); break;
+    case 'delItem': delItem(); break;
+    case 'closeModal': closeModal(); break;
+    case 'submitEntry': submitEntry(); break;
+    case 'applyCount': applyCount(); break;
+    case 'csv': exportCSV(); break;
+    case 'xlsx': exportXlsx(); break;
+    case 'backup': backup(); break;
+    case 'restore': document.getElementById('restoreFile').click(); break;
+  }
+});
+document.addEventListener('input',e=>{
+  if(e.target.dataset && e.target.dataset.s!==undefined){
+    search=e.target.value;
+    document.getElementById('list').innerHTML=listHTML();
+  }
+});
+document.addEventListener('change',e=>{
+  const t=e.target;
+  if(t.id==='photoIn' && t.files[0]){
+    compress(t.files[0],d=>{
+      photoTmp=d;
+      const p=document.getElementById('photoPrev');
+      p.src=d; p.style.display='block';
+    });
+  }
+  if(t.id==='restoreFile' && t.files[0]) restore(t.files[0]);
+  if(t.dataset && t.dataset.f){
+    histFilter[t.dataset.f]=t.value;
+    render();
+  }
+});
+
+render();
+</script>
+<script>
+if('serviceWorker' in navigator){
+  window.addEventListener('load',()=>{navigator.serviceWorker.register('./sw.js').catch(()=>{});});
+}
+</script>
+</body>
+</html>
