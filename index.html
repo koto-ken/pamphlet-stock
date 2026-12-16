@@ -64,21 +64,21 @@ let cloudReady=false;        // 読込に成功するまで保存させない（
 let view='stock', search='', editId=null, photoTmp=null;
 let histFilter={from:'',to:'',type:'all'};
 
-const SUPABASE_URL = "https://xxxxxxxx.supabase.co";   //https://jjxhtzfdmtuxascqqlbp.supabase.co/rest/v1/
-const SUPABASE_KEY = "sb_publishable_xxxxxxxx";        // sb_publishable_0xTGh-3zTSqPvrCTjUie_g_bQdp4Dfj
+const SUPABASE_URL = "https://jjxhtzfdmtuxascqqlbp.supabase.co";
+const SUPABASE_KEY = "sb_publishable_0xTGh-3zTSqPvrCTjUie_g_bQdp4Dfj";
 const ROW_ID = "main";
 const SB_HEADERS = { apikey: SUPABASE_KEY, "Content-Type": "application/json" };
 
 // 起動時：クラウドから在庫データを読み込む
 async function loadFromCloud(){
   const res = await fetch(SUPABASE_URL + "/rest/v1/stock_data?id=eq." + ROW_ID + "&select=data", { headers: SB_HEADERS });
-  if(!res.ok) throw new Error("読込失敗: " + res.status);
+  if(!res.ok) throw new Error("読込失敗: HTTP " + res.status);
   const rows = await res.json();
   const d = rows[0] && rows[0].data;
   if(d && Array.isArray(d.items) && Array.isArray(d.logs)) db = d;
   cloudReady = true;
 }
-// 変更のたびに、クラウドへ全体を保存する（保存は順番どおりに1件ずつ送る）
+// 変更のたびに、クラウドへ全体を保存する（1件ずつ順番に送る）
 let saveQueue = Promise.resolve();
 function persist(){
   if(!cloudReady){
@@ -93,9 +93,9 @@ function persist(){
       body: body
     })
   ).then(res => {
-    if(!res.ok) throw new Error("保存失敗: " + res.status);
-  }).catch(() => {
-    alert("クラウドへの保存に失敗しました。通信状態を確認してから、もう一度操作してください。");
+    if(!res.ok) throw new Error("保存失敗: HTTP " + res.status);
+  }).catch(err => {
+    alert("クラウドへの保存に失敗しました（" + err.message + "）。通信状態を確認してから、もう一度操作してください。");
   });
 }
 function uid(){return Date.now().toString(36)+Math.random().toString(36).slice(2,7);}
@@ -379,7 +379,7 @@ document.addEventListener('change',e=>{
 
 render();   // 先に画面を表示
 loadFromCloud()
-  .catch(() => alert("データの読み込みに失敗しました。通信状態を確認して、画面を開き直してください。"))
+  .catch(err => alert("データの読み込みに失敗しました（" + err.message + "）。通信状態を確認して、画面を開き直してください。"))
   .finally(render);
 </script>
 <script>
