@@ -59,17 +59,44 @@ th,td{border-bottom:1px solid #eee;padding:6px;text-align:left;vertical-align:to
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 <script>
 const KEY='pamphlet_stock_v1';
-let db=load();
+let db={items:[],logs:[]};   // 起動時にSupabaseから読み込む
+let cloudReady=false;        // 読込に成功するまで保存させない（空データで上書きしないため）
 let view='stock', search='', editId=null, photoTmp=null;
 let histFilter={from:'',to:'',type:'all'};
 
-function load(){
-  try{const d=JSON.parse(localStorage.getItem(KEY)); if(d&&Array.isArray(d.items)&&Array.isArray(d.logs)) return d;}catch(e){}
-  return {items:[],logs:[]};
+const SUPABASE_URL = "https://xxxxxxxx.supabase.co";   //https://jjxhtzfdmtuxascqqlbp.supabase.co/rest/v1/
+const SUPABASE_KEY = "sb_publishable_xxxxxxxx";        // sb_publishable_0xTGh-3zTSqPvrCTjUie_g_bQdp4Dfj
+const ROW_ID = "main";
+const SB_HEADERS = { apikey: SUPABASE_KEY, Authorization: "Bearer " + SUPABASE_KEY, "Content-Type": "application/json" };
+
+// 起動時：クラウドから在庫データを読み込む
+async function loadFromCloud(){
+  const res = await fetch(SUPABASE_URL + "/rest/v1/stock_data?id=eq." + ROW_ID + "&select=data", { headers: SB_HEADERS });
+  if(!res.ok) throw new Error("読込失敗: " + res.status);
+  const rows = await res.json();
+  const d = rows[0] && rows[0].data;
+  if(d && Array.isArray(d.items) && Array.isArray(d.logs)) db = d;
+  cloudReady = true;
 }
+// 変更のたびに、クラウドへ全体を保存する（保存は順番どおりに1件ずつ送る）
+let saveQueue = Promise.resolve();
 function persist(){
-  try{localStorage.setItem(KEY,JSON.stringify(db));}
-  catch(e){alert('保存に失敗しました。写真の枚数を減らすか、データをバックアップしてください。');}
+  if(!cloudReady){
+    alert("データの読み込みが終わっていないため保存できません。画面を開き直してください。");
+    return;
+  }
+  const body = JSON.stringify({ data: JSON.parse(JSON.stringify(db)), updated_at: new Date().toISOString() });
+  saveQueue = saveQueue.then(() =>
+    fetch(SUPABASE_URL + "/rest/v1/stock_data?id=eq." + ROW_ID, {
+      method: "PATCH",
+      headers: { ...SB_HEADERS, Prefer: "return=minimal" },
+      body: body
+    })
+  ).then(res => {
+    if(!res.ok) throw new Error("保存失敗: " + res.status);
+  }).catch(() => {
+    alert("クラウドへの保存に失敗しました。通信状態を確認してから、もう一度操作してください。");
+  });
 }
 function uid(){return Date.now().toString(36)+Math.random().toString(36).slice(2,7);}
 function pad(n){return String(n).padStart(2,'0');}
@@ -350,7 +377,10 @@ document.addEventListener('change',e=>{
   }
 });
 
-render();
+render();   // 先に画面を表示
+loadFromCloud()
+  .catch(() => alert("データの読み込みに失敗しました。通信状態を確認して、画面を開き直してください。"))
+  .finally(render);
 </script>
 <script>
 if('serviceWorker' in navigator){
