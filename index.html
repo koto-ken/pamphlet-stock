@@ -47,7 +47,7 @@ th,td{border-bottom:1px solid #eee;padding:6px;text-align:left;vertical-align:to
 </style>
 </head>
 <body>
-<header>パンフレット在庫管理</header>
+<header>パンフレット在庫管理 <span id="syncMsg" style="font-size:11px;font-weight:normal;opacity:.85"></span></header>
 <main><div id="app"></div></main>
 <nav>
   <button data-v="stock">在庫一覧</button>
@@ -71,14 +71,19 @@ const ROW_ID = "main";
 const SB_HEADERS = { apikey: SUPABASE_KEY, "Content-Type": "application/json" };
 
 // クラウドから在庫データを読み込む（起動時・定期同期で使用）
+function setSyncMsg(t){ const e=document.getElementById('syncMsg'); if(e) e.textContent=t; }
 async function syncFromCloud(){
   const res = await fetch(SUPABASE_URL + "/rest/v1/stock_data?id=eq." + ROW_ID + "&select=data", { headers: SB_HEADERS });
   if(!res.ok) throw new Error("読込失敗: HTTP " + res.status);
   const rows = await res.json();
   if(rows.length === 0) throw new Error("データ行(main)が見つかりません");
-  const d = rows[0].data;
-  if(d && Array.isArray(d.items) && Array.isArray(d.logs)) db = d;
+  const d = rows[0].data || {};
+  const items = Array.isArray(d.items) ? d.items : [];
+  const logs = Array.isArray(d.logs) ? d.logs : [];
+  db = { items: items, logs: logs };
   cloudReady = true;
+  const t = new Date();
+  setSyncMsg('同期OK 品目' + items.length + '件 ' + t.getHours() + ':' + String(t.getMinutes()).padStart(2,'0'));
 }
 // 入力中・ダイアログ表示中は画面を書き換えない（入力内容を消さないため）
 function isBusy(){
@@ -107,6 +112,7 @@ function persist(){
     })
   ).then(res => {
     if(!res.ok) throw new Error("保存失敗: HTTP " + res.status);
+    setSyncMsg('保存OK 品目' + db.items.length + '件');
   }).catch(err => {
     alert("クラウドへの保存に失敗しました（" + err.message + "）。通信状態を確認してから、もう一度操作してください。");
   }).finally(() => { pendingSaves--; });
@@ -391,7 +397,7 @@ document.addEventListener('change',e=>{
 });
 
 render();
-syncFromCloud().catch(err => alert("データの読み込みに失敗しました（" + err.message + "）。通信状態を確認して、画面を開き直してください。")).finally(render);
+syncFromCloud().catch(err => { setSyncMsg('読込失敗'); alert("データの読み込みに失敗しました（" + err.message + "）。通信状態を確認して、画面を開き直してください。"); }).finally(render);
 setInterval(autoSync, 15000);
 document.addEventListener('visibilitychange', autoSync);
 window.addEventListener('focus', autoSync);
